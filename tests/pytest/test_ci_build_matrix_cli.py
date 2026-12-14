@@ -330,3 +330,39 @@ def test_plan_keys_name_every_planned_element(tmp_path):
 def test_nothing_to_build_writes_empty_plan_keys(tmp_path):
     run_matrix(tmp_path, ["target.bst||cached||key1"], target="target.bst", num_chunks=1, core_split=1)
     assert (tmp_path / "plan-keys.txt").read_text() == ""
+
+
+def test_offline_plan_replay_with_variant_layers_updates_final_key(tmp_path):
+    plan = [
+        _framed("core/glibc.bst", "wait", "k1"),
+        _framed("leaf/a.bst", "wait", "k2", build=["core/glibc.bst"]),
+        _framed("oci/xfce-linux.bst", "wait", "529ddb0ddeadbeef", build=["leaf/a.bst"]),
+        _framed("oci/layers/brussels-retro.bst", "wait", "0737148acafebabe"),
+    ]
+    (tmp_path / "base").mkdir()
+    (tmp_path / "var").mkdir()
+    (tmp_path / "fin").mkdir()
+    env = {"PLAN_STRATEGY": "single_owner", "EXTRA_FINAL_TARGETS": "oci/layers/brussels-retro.bst"}
+    base, _ = run_matrix_env(tmp_path / "base", plan, "oci/xfce-linux.bst", 2, 200, env)
+    changed_var, _ = run_matrix_env(
+        tmp_path / "var",
+        [line.replace("0737148acafebabe", "0737148acafebabf") for line in plan],
+        "oci/xfce-linux.bst",
+        2,
+        200,
+        env,
+    )
+    changed_fin, _ = run_matrix_env(
+        tmp_path / "fin",
+        [line.replace("529ddb0ddeadbeef", "529ddb0ddeadbee0") for line in plan],
+        "oci/xfce-linux.bst",
+        2,
+        200,
+        env,
+    )
+    assert base["final_key"].startswith("529ddb0ddeadbeef-")
+    assert base["final_key"] != changed_var["final_key"]
+    assert base["final_key"] != changed_fin["final_key"]
+    # Variant layers stay out of core and chunks.
+    planned = base["core"] + " " + " ".join(base["matrix"].values())
+    assert "brussels-retro.bst" not in planned
