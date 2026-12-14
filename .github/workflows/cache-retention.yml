@@ -1,0 +1,68 @@
+name: GHCR Cache Retention Report
+
+on:
+  schedule:
+    - cron: '0 3 * * 0'  # Weekly Sunday 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      delete_mode:
+        description: 'Enable deletion mode (default: report-only)'
+        type: boolean
+        required: false
+        default: false
+      grace_days:
+        description: 'Grace period in days before marking deletable'
+        type: number
+        required: false
+        default: 7
+      dry_run:
+        description: 'Run in dry-run mode (no API writes)'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+  packages: read  # report-only needs read; write only when deletion enabled
+
+jobs:
+  retention-report:
+    name: Cache Retention Report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GRACE_DAYS: ${{ inputs.grace_days }}
+      DELETE_MODE: ${{ inputs.delete_mode }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run retention script
+        run: |
+          python3 scripts/cache_retention.py
+        env:
+          PLAN_ARTIFACT_FILE: /tmp/plan.json
+
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: cache-retention-report
+          path: /tmp/retention-report.json
+          retention-days: 30
+
+      - name: Comment summary on workflow run
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          echo "## GHCR Cache Retention Report" >> $GITHUB_STEP_SUMMARY
+          python3 -c "
+import json, os
+with open('/tmp/retention-report.json') as f:
+    data = json.load(f)
+print(f\"**Marked**: {data['marked_count']} packages\")
+print(f\"**Deletable**: {data['deletable_count']} packages\")
+print(f\"**Total size**: {data['deletable_bytes'] // (1024**2)} MB\")
+print(f\"**Cutoff**: {data['cutoff_timestamp']}\")
+          " >> $GITHUB_STEP_SUMMARY
